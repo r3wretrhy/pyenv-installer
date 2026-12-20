@@ -20,14 +20,18 @@ colorize() {
 }
 
 # Checks for `.pyenv` file, and suggests to remove it for installing
-if [ -d "${PYENV_ROOT}" ]; then
-  { echo
-    colorize 1 "WARNING"
-    echo ": Can not proceed with installation. Kindly remove the '${PYENV_ROOT}' directory first."
-    echo
-  } >&2
+refuse_existing_root() {
+  if [ -e "${PYENV_ROOT}" ] || [ -L "${PYENV_ROOT}" ]; then
+    { echo
+      colorize 1 "WARNING"
+      echo ": Can not proceed with installation. Kindly remove the '${PYENV_ROOT}' directory first."
+      echo
+    } >&2
     exit 1
-fi
+  fi
+}
+
+refuse_existing_root
 
 failed_checkout() {
   echo "Failed to git clone $1"
@@ -42,6 +46,13 @@ checkout() {
     git -c advice.detachedHead=0 -c core.autocrlf=false -c core.symlinks=true clone --branch "$3" --depth 1 "$1" "$2" || failed_checkout "$1"
     git -C "$2" config core.symlinks true
   fi
+}
+
+# Only remove the staging directory this run created.
+cleanup_stage() {
+  case "${stage_parent##*/}" in
+    .pyenv-install.*) rm -rf "$stage_parent" ;;
+  esac
 }
 
 if ! command -v git 1>/dev/null 2>&1; then
@@ -78,10 +89,23 @@ else
   GITHUB="https://github.com/"
 fi
 
-checkout "${GITHUB}pyenv/pyenv.git"            "${PYENV_ROOT}"                           "${PYENV_GIT_TAG:-master}"
-checkout "${GITHUB}pyenv/pyenv-doctor.git"     "${PYENV_ROOT}/plugins/pyenv-doctor"      "master"
-checkout "${GITHUB}pyenv/pyenv-update.git"     "${PYENV_ROOT}/plugins/pyenv-update"      "master"
-checkout "${GITHUB}pyenv/pyenv-virtualenv.git" "${PYENV_ROOT}/plugins/pyenv-virtualenv"  "master"
+# Clone beside the final path and move the tree only after every checkout
+# succeeds. A failed plugin clone must not leave a partial PYENV_ROOT that
+# the next run refuses to replace.
+stage_parent=$(mktemp -d "$(dirname "$PYENV_ROOT")/.pyenv-install.XXXXXX") || exit 1
+stage_root="${stage_parent}/root"
+trap cleanup_stage EXIT
+
+checkout "${GITHUB}pyenv/pyenv.git"            "${stage_root}"                           "${PYENV_GIT_TAG:-master}"
+checkout "${GITHUB}pyenv/pyenv-doctor.git"     "${stage_root}/plugins/pyenv-doctor"      "master"
+checkout "${GITHUB}pyenv/pyenv-update.git"     "${stage_root}/plugins/pyenv-update"      "master"
+checkout "${GITHUB}pyenv/pyenv-virtualenv.git" "${stage_root}/plugins/pyenv-virtualenv"  "master"
+
+refuse_existing_root
+
+mv "${stage_root}" "${PYENV_ROOT}"
+rmdir "${stage_parent}"
+trap - EXIT
 
 if ! command -v pyenv 1>/dev/null; then
   { echo
